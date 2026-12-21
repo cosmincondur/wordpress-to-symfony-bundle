@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doctrine-mapping xmlns="http://doctrine-project.org/schemas/orm/doctrine-mapping">
+    <entity name="CosminCondur\WordPressToSymfonyBundle\Entity\SyncedArticle"
+            table="wordpress_sync_articles" read-only="true">
+        <indexes>
+            <index name="wordpress_sync_latest" columns="updated_at,external_id,source">
+                <options><option name="where">visible</option></options>
+            </index>
+        </indexes>
+        <unique-constraints>
+            <unique-constraint name="wordpress_sync_active_slug" columns="slug">
+                <options><option name="where">visible</option></options>
+            </unique-constraint>
+        </unique-constraints>
+        <id name="source" type="text"/>
+        <id name="externalId" column="external_id" type="bigint"/>
+        <field name="slug" type="text"/>
+        <field name="title" type="text"/>
+        <field name="updatedAt" column="updated_at" type="datetimetz_immutable"/>
+        <field name="document" type="jsonb"/>
+        <field name="original" type="jsonb"/>
+        <field name="visible" type="boolean"/>
+    </entity>
+</doctrine-mapping>

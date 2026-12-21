@@ -5,23 +5,37 @@
     "license": "proprietary",
     "require": {
         "php": ">=8.2",
+        "doctrine/dbal": "^4.3",
+        "doctrine/migrations": "^3.9",
         "symfony/console": "^7.4",
         "symfony/framework-bundle": "^7.4",
         "symfony/http-client": "^7.4"
     },
     "require-dev": {
-        "ext-pdo_sqlite": "*"
+        "ext-pdo_pgsql": "*",
+        "ext-simplexml": "*",
+        "doctrine/doctrine-bundle": "^2.13",
+        "doctrine/doctrine-migrations-bundle": "^3.4",
+        "doctrine/orm": "^3.5"
     },
     "suggest": {
-        "ext-pdo_sqlite": "Required for the built-in SQLite storage and article repository."
+        "ext-pdo_pgsql": "PostgreSQL PDO driver for the default storage.",
+        "doctrine/doctrine-bundle": "Provides the Symfony DBAL connection service.",
+        "doctrine/doctrine-migrations-bundle": "Runs the PostgreSQL migration through Symfony Console.",
+        "doctrine/orm": "Optional read-only entities with XML mappings for Doctrine ORM 3.",
+        "ext-simplexml": "Required when using the XML mappings."
     },
     "autoload": {
         "psr-4": {
-            "CosminCondur\\WordPressToSymfonyBundle\\": "src/"
+            "CosminCondur\\WordPressToSymfonyBundle\\": "src/",
+            "CosminCondur\\WordPressToSymfonyBundle\\Migrations\\": "migrations/"
         }
     },
     "scripts": {
-        "test": ["@php tests/sync.php", "@php tests/bundle.php"]
+        "test": [
+            "@php tests/sync.php",
+            "@php tests/bundle.php"
+        ]
     },
     "config": {
         "sort-packages": true,

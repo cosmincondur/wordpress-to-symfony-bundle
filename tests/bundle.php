@@ -2,12 +2,17 @@
 
 declare(strict_types=1);
 
+use CosminCondur\WordPressToSymfonyBundle\Entity\SyncedArticle;
+use CosminCondur\WordPressToSymfonyBundle\Entity\SyncState;
 use CosminCondur\WordPressToSymfonyBundle\Storage\ArticleRepository;
 use CosminCondur\WordPressToSymfonyBundle\Storage\StorageInterface;
 use CosminCondur\WordPressToSymfonyBundle\WordPressToSymfonyBundle;
+use Doctrine\Bundle\DoctrineBundle\DoctrineBundle;
+use Doctrine\Bundle\MigrationsBundle\DoctrineMigrationsBundle;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
+use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -16,6 +21,7 @@ use Symfony\Component\HttpKernel\Kernel;
 
 require dirname(__DIR__).'/vendor/autoload.php';
 require __DIR__.'/posts.php';
+require __DIR__.'/database.php';
 
 final class MemoryStorage implements StorageInterface
 {
@@ -39,6 +45,10 @@ final class TestKernel extends Kernel
     public function registerBundles(): iterable
     {
         yield new FrameworkBundle();
+        if ($this->environment !== 'custom') {
+            yield new DoctrineBundle();
+            yield new DoctrineMigrationsBundle();
+        }
         yield new WordPressToSymfonyBundle();
     }
 
@@ -50,24 +60,34 @@ final class TestKernel extends Kernel
         $config = [
             'endpoint' => 'https://cms.example.org/wp-json/wp/v2/tutorials',
             'http_client' => 'fixture.client',
-            'sqlite_path' => ':memory:',
             'lock_path' => '%kernel.cache_dir%/sync.lock',
         ];
         if ($this->environment === 'custom') {
             $services->set(MemoryStorage::class, MemoryStorage::class)->public();
             $config['storage'] = MemoryStorage::class;
         } else {
+            $doctrine = ['dbal' => ['charset' => 'UTF8', 'url' => '%env(WORDPRESS_TEST_DATABASE_URL)%']];
+            if ($this->environment === 'orm') {
+                $doctrine['orm'] = ['auto_mapping' => true, 'validate_xml_mapping' => true];
+            }
+            $container->extension('doctrine', $doctrine);
+            $container->extension('doctrine_migrations', [
+                'migrations_paths' => ['CosminCondur\\WordPressToSymfonyBundle\\Migrations' => dirname(__DIR__).'/migrations'],
+            ]);
             $services->alias('fixture.repository', ArticleRepository::class)->public();
         }
         $container->extension('wordpress_to_symfony', $config);
     }
 }
 
-foreach (['sqlite', 'custom'] as $mode) {
+foreach (['postgresql', 'orm', 'custom'] as $mode) {
     $kernel = new TestKernel($mode, true);
     $app = new Application($kernel);
     $command = $app->find('wordpress:sync');
     $services = $kernel->getContainer();
+    if ($mode !== 'custom') {
+        $cleanup = prepareDatabase($services->get('doctrine.dbal.default_connection'));
+    }
     $client = $services->get('fixture.client');
     $client->setResponseFactory(static function (string $method, string $url): MockResponse {
         if ($method !== 'GET' || !str_starts_with($url, 'https://cms.example.org/wp-json/wp/v2/tutorials?')) {
@@ -85,7 +105,7 @@ foreach (['sqlite', 'custom'] as $mode) {
         if ($tester->getStatusCode() !== 0) {
             throw new RuntimeException($tester->getDisplay());
         }
-        $article = $mode === 'sqlite'
+        $article = $mode !== 'custom'
             ? $services->get('fixture.repository')->findBySlug('tutorial-10')
             : ($services->get(MemoryStorage::class)->snapshot[10]['article'] ?? null);
         if ($article?->slug !== ($dryRun ? null : 'tutorial-10')) {
@@ -94,5 +114,30 @@ foreach (['sqlite', 'custom'] as $mode) {
     }
 
     echo "OK  Symfony Kernel, CLI, dry-run, alias and $mode storage\n";
+    if ($mode === 'orm') {
+        $em = $services->get('doctrine.orm.entity_manager');
+        if (!$em->getClassMetadata(SyncedArticle::class)->isReadOnly
+            || !$em->getClassMetadata(SyncState::class)->isReadOnly) {
+            throw new RuntimeException('Expected read-only ORM entities.');
+        }
+        $record = $em->getRepository(SyncedArticle::class)->findOneBy(['slug' => 'tutorial-10', 'visible' => true]);
+        $state = $em->find(SyncState::class, 'wordpress');
+        if (!$record || $record->getExternalId() !== 10 || $record->getSource() !== 'wordpress'
+            || $record->getOriginal()['id'] !== 10 || $record->toArticle() != $article
+            || !$record->isVisible() || !$record->getUpdatedAt() instanceof DateTimeImmutable
+            || $state?->getRevision() !== 1 || !$state->getSyncedAt() instanceof DateTimeImmutable) {
+            throw new RuntimeException('ORM and DBAL returned different data.');
+        }
+        echo "OK  Doctrine XML entities, automatic discovery and DBAL data\n";
+        $app->setAutoExit(false);
+        $validator = new ApplicationTester($app);
+        if ($validator->run(['command' => 'doctrine:schema:validate', '--verbose' => true]) !== 0) {
+            throw new RuntimeException($validator->getDisplay());
+        }
+        echo "OK  Doctrine XML schema matches PostgreSQL migration\n";
+    }
+    if ($mode !== 'custom') {
+        $cleanup();
+    }
     $kernel->shutdown();
 }

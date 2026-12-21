@@ -3,15 +3,18 @@
 declare(strict_types=1);
 
 use CosminCondur\WordPressToSymfonyBundle\Storage\ArticleRepository;
-use CosminCondur\WordPressToSymfonyBundle\Storage\SQLiteStorage;
+use CosminCondur\WordPressToSymfonyBundle\Storage\PostgreSQLStorage;
 use CosminCondur\WordPressToSymfonyBundle\WordPress\ArticleMapper;
 use CosminCondur\WordPressToSymfonyBundle\WordPress\WordPressClient;
 use CosminCondur\WordPressToSymfonyBundle\WordPress\WordPressSync;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 require dirname(__DIR__).'/vendor/autoload.php';
 require __DIR__.'/posts.php';
+require __DIR__.'/database.php';
 
 function check(bool $valid, string $label): void
 {
@@ -29,14 +32,15 @@ function page(array $posts, ?int $total = null): MockResponse
     ]]);
 }
 
-function syncPosts(PDO $db, array $pages, bool $dry = false): array
+function syncPosts(Connection $db, array $pages, bool $dry = false): array
 {
     $http = new MockHttpClient($pages);
     $client = new WordPressClient($http, 'https://cms.example.org/wp-json/wp/v2/posts');
-    return (new WordPressSync($client, new ArticleMapper(), new SQLiteStorage($db)))->run($dry);
+    return (new WordPressSync($client, new ArticleMapper(), new PostgreSQLStorage($db)))->run($dry);
 }
 
-$db = SQLiteStorage::connect(':memory:');
+$db = testConnection();
+prepareDatabase($db);
 $articles = new ArticleRepository($db);
 $batch = array_map(fn ($i) => post($i), range(1, 100));
 $last = post(101, 'A &amp; B');
@@ -72,12 +76,12 @@ $result = syncPosts($db, [page([$protected, $last])]);
 check($result === ['active' => 1, 'hidden' => 100] && !$articles->findBySlug('tutorial-1')
     && !$articles->findBySlug('tutorial-101') && $articles->findBySlug('renamed'), 'Schimbare slug, retragere și protecție cu parolă');
 syncPosts($db, [page([$last])]);
-check((int) $db->query('SELECT COUNT(*) FROM articles')->fetchColumn() === 101, 'Reimport fără duplicate');
-$db->exec("UPDATE articles SET source='local' WHERE slug='renamed'");
+check((int) $db->fetchOne('SELECT COUNT(*) FROM wordpress_sync_articles') === 101, 'Reimport fără duplicate');
+$db->executeStatement("UPDATE wordpress_sync_articles SET source='local' WHERE slug='renamed'");
 try {
     syncPosts($db, [page([$last])]);
     throw new RuntimeException('Conflictul de slug trebuia respins');
-} catch (PDOException) {
+} catch (UniqueConstraintViolationException) {
     check($articles->findBySlug('renamed') !== null, 'Conflictul cu un slug local nu suprascrie înregistrarea');
 }
 syncPosts($db, [page([post(3)])]);
@@ -126,7 +130,10 @@ check($item->authorId === 42 && $item->author === 'Ana & Dan' && $item->authorSl
     && $articles->search('ana & dan', 1)['total'] === 1, 'Profilul public și căutarea după autor');
 check($item->taxonomies['level'][0]['slug'] === 'avansat' && $item->taxonomies['post_tag'][1]['id'] === 33
     && $item->categories === ['Web'] && $item->tags === ['Unu'], 'Taxonomii personalizate și ID-uri lipsă în răspunsul încorporat');
-check(str_contains($response->getRequestUrl(), 'acf_format=standard') && $item->customFields === $rich['acf']
+check(str_contains($response->getRequestUrl(), 'acf_format=standard')
+    && $item->customFields == $rich['acf']
+    && $item->customFields['is_premium'] === false && $item->customFields['duration'] === 0
+    && array_key_exists('notes', $item->customFields) && $item->customFields['notes'] === null
     && $item->meta === $rich['meta'], 'ACF imbricat, valori false, zero, null și metadate native');
 check(count($item->media) === 3 && $item->media[0]['cover'] && $item->media[0]['width'] === 500
     && $item->media[0]['alt'] === 'Copertă' && $item->media[1]['mime'] === 'application/pdf'
@@ -146,3 +153,42 @@ syncPosts($db, [page([$rich]), page([])]);
 $updated = $articles->findBySlug('tutorial-8');
 check($updated->author === 'Alt autor' && $updated->customFields === ['duration' => 25]
     && count($updated->media) === 1, 'Resincronizare autor, ACF și media fără schimbarea datei articolului');
+
+check($db->fetchOne("SELECT pg_typeof(document)::text FROM wordpress_sync_articles LIMIT 1") === 'jsonb'
+    && $db->fetchOne("SELECT original->'acf'->>'duration' FROM wordpress_sync_articles WHERE visible AND source = 'wordpress'") === '25', 'Articol și câmpuri ACF în JSONB');
+$before = $db->fetchAssociative('SELECT * FROM wordpress_sync_state');
+syncPosts($db, [page([])], true);
+check($before === $db->fetchAssociative('SELECT * FROM wordpress_sync_state') && $articles->lastSync() !== null, 'Simularea păstrează ora sincronizării și revizia');
+
+$first = post(11, 'Primul articol');
+$second = post(12, 'Al doilea articol');
+syncPosts($db, [page([$first, $second])]);
+[$first['slug'], $second['slug']] = [$second['slug'], $first['slug']];
+syncPosts($db, [page([$first, $second])]);
+check($articles->findBySlug('tutorial-11')->title === 'Al doilea articol'
+    && $articles->findBySlug('tutorial-12')->title === 'Primul articol', 'Schimb reciproc de slug-uri');
+check($articles->search('%', 1)['total'] === 0 && $articles->search('PRIMUL', 1)['items'][0]['category'] === 'Symfony', 'Căutare literală și categorie din JSONB');
+
+$concurrent = testConnection();
+$schema = $db->fetchOne('SELECT current_schema()');
+$concurrent->executeStatement('SET search_path TO '.$concurrent->quoteIdentifier($schema));
+$stale = (static function () use ($concurrent): Generator {
+    syncPosts($concurrent, [page([post(13)])]);
+    yield from [];
+})();
+try {
+    (new PostgreSQLStorage($db))->replace($stale, false);
+    throw new LogicException('A stale import replaced newer content.');
+} catch (RuntimeException $error) {
+    check(str_contains($error->getMessage(), 'Another import') && $articles->findBySlug('tutorial-13') !== null, 'Două conexiuni nu pot publica în ordine inversă');
+}
+
+$large = post(21);
+$large['content']['rendered'] = str_repeat('text', 300000);
+syncPosts($db, [page([$large, post(22)])]);
+check($articles->findBySlug('tutorial-21')->html === $large['content']['rendered']
+    && $articles->findBySlug('tutorial-22') !== null, 'Import de peste 2 MiB în mai multe loturi');
+
+migrate($db, false);
+check($db->fetchOne("SELECT to_regclass('wordpress_sync_articles')") === null
+    && $db->fetchOne("SELECT to_regclass('wordpress_sync_state')") === null, 'Revenire prin Doctrine Migrations');

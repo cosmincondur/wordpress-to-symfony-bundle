@@ -1,6 +1,6 @@
 # WordPress to Symfony Bundle
 
-Importă o colecție REST WordPress în Symfony 7.4. Aplicația poate folosi articolele din SQLite sau poate furniza propriul serviciu de stocare. Bundle-ul nu înregistrează rute, controllere, formulare de autentificare sau un serviciu PDO global.
+Importă o colecție REST WordPress în Symfony 7.4. Stocarea implicită folosește PostgreSQL prin conexiunea Doctrine DBAL a aplicației. Poți furniza și un serviciu de stocare propriu. Bundle-ul nu înregistrează rute, controllere, formulare de autentificare sau un serviciu PDO global.
 
 ```mermaid
 flowchart LR
@@ -10,24 +10,30 @@ flowchart LR
     Mapper --> Article["Article + JSON original"]
     Article --> Sync
     Sync --> Store[StorageInterface]
-    Store --> SQLite[SQLiteStorage]
+    Store --> PostgreSQL[PostgreSQLStorage]
     Store --> Custom[Stocare proprie]
-    SQLite --> Repo[ArticleRepository]
+    PostgreSQL --> DB[(PostgreSQL · JSONB)]
+    DB --> Repo[ArticleRepository]
+    DB --> ORM["Doctrine ORM · XML"]
+    ORM --> App
     Repo --> App[Aplicația Symfony]
 ```
 
 ## Instalare locală
 
-Ai nevoie de PHP 8.2+, Composer 2 și Symfony 7.4. Pentru stocarea implicită activează extensia PDO SQLite și folosește SQLite cu funcțiile JSON. Pune directorul `wordpress-to-symfony-bundle` lângă directorul aplicației. Rulează aceste comenzi din aplicație.
+Ai nevoie de PHP 8.2+, Composer 2 și Symfony 7.4. Pentru stocarea implicită folosește PostgreSQL, Doctrine DBAL 4 și driverul PHP pdo_pgsql. Integrarea a fost verificată pe PostgreSQL 17. Pune directorul `wordpress-to-symfony-bundle` lângă directorul aplicației. Rulează aceste comenzi din aplicație.
 
 ```bash
+composer require doctrine/doctrine-bundle doctrine/doctrine-migrations-bundle
 composer config repositories.wordpress path ../wordpress-to-symfony-bundle
 composer require 'cosmincondur/wordpress-to-symfony-bundle:@dev'
 ```
 
-Dacă Symfony Flex nu l-a înregistrat automat, adaugă bundle-ul în lista din `config/bundles.php`.
+Verifică înregistrarea bundle-urilor în `config/bundles.php`.
 
 ```php
+Doctrine\Bundle\DoctrineBundle\DoctrineBundle::class => ['all' => true],
+Doctrine\Bundle\MigrationsBundle\DoctrineMigrationsBundle::class => ['all' => true],
 CosminCondur\WordPressToSymfonyBundle\WordPressToSymfonyBundle::class => ['all' => true],
 ```
 
@@ -42,11 +48,72 @@ wordpress_to_symfony:
     # username: '%env(WORDPRESS_USERNAME)%'
     # password: '%env(WORDPRESS_APP_PASSWORD)%'
     # http_client: 'http_client'
-    # sqlite_path: '%kernel.project_dir%/var/wordpress.sqlite'
+    # connection: 'doctrine.dbal.default_connection'
     # lock_path: '%kernel.project_dir%/var/wordpress.lock'
 ```
 
 În `.env.local` setează adresa finală a colecției, fără parametri sau redirecționări. De exemplu, `WORDPRESS_API_URL=https://cms.example.org/wp-json/wp/v2/posts`. Pentru un tip personalizat expus prin REST, înlocuiește `posts` cu valoarea din `rest_base`. Dacă accesul necesită autentificare, configurează ambele câmpuri de autentificare și folosește HTTPS și o parolă de aplicație WordPress. Păstrează secretele în mediul aplicației.
+
+## PostgreSQL și migrări
+
+Dacă aplicația are deja o conexiune PostgreSQL, păstrează configurația sa. Opțiunea `connection` primește ID-ul serviciului DBAL. Înregistrează directorul de migrări al pachetului în `doctrine_migrations.migrations_paths`, alături de directoarele aplicației. Exemplu pentru o instalare nouă cu o singură conexiune în `DATABASE_URL`
+
+```yaml
+doctrine:
+    dbal:
+        url: '%env(DATABASE_URL)%'
+        charset: UTF8
+doctrine_migrations:
+    migrations_paths:
+        'CosminCondur\WordPressToSymfonyBundle\Migrations': '%kernel.project_dir%/vendor/cosmincondur/wordpress-to-symfony-bundle/migrations'
+```
+
+Rulează migrările pe aceeași conexiune pe care o folosește bundle-ul. Verifică mai întâi lista, deoarece comanda Symfony poate include și migrări ale aplicației.
+
+```bash
+php bin/console doctrine:migrations:status
+php bin/console doctrine:migrations:migrate --dry-run
+php bin/console doctrine:migrations:migrate
+```
+
+Migrarea creează `wordpress_sync_articles` și `wordpress_sync_state`. Datele normalizate și răspunsul REST se păstrează în coloanele JSONB `document` și `original`. Câmpurile ACF se găsesc în `document->'customFields'`. JSONB păstrează valorile, dar ordinea cheilor obiectelor poate diferi de răspunsul HTTP. Revenirea migrării șterge ambele tabele ale bundle-ului.
+
+La actualizarea prototipului elimină `sqlite_path`, aplică migrarea și rulează un import complet din WordPress. Migrarea nu citește baza veche. Păstrează separat orice înregistrare locală absentă din WordPress.
+
+## Entități Doctrine ORM și XML
+
+Aplicațiile cu Doctrine ORM 3 și SimpleXML pot citi direct tabelele sincronizate. Cu `doctrine.orm.auto_mapping: true`, DoctrineBundle descoperă fișierele din [config/doctrine](config/doctrine). Dacă folosești mapări explicite, adaugă bundle-ul la managerul conectat la aceeași bază ca importul.
+
+```yaml
+doctrine:
+    orm:
+        mappings:
+            WordPressToSymfonyBundle:
+                type: xml
+                is_bundle: true
+```
+
+[SyncedArticle](src/Entity/SyncedArticle.php) are cheia compusă `source` și `externalId`. [SyncState](src/Entity/SyncState.php) expune ultima sincronizare și numărul reviziei pentru fiecare sursă. Ambele mapări sunt pentru citire. Importul scrie prin DBAL și funcționează și fără ORM. Rulează migrarea inclusă pentru inițializarea stării, apoi verifică maparea cu `php bin/console doctrine:schema:validate`.
+
+```php
+use CosminCondur\WordPressToSymfonyBundle\Entity\SyncedArticle;
+use CosminCondur\WordPressToSymfonyBundle\Entity\SyncState;
+use Doctrine\ORM\EntityManagerInterface;
+
+// $em este un EntityManagerInterface injectat în serviciul aplicației.
+$record = $em->getRepository(SyncedArticle::class)->findOneBy([
+    'source' => 'wordpress',
+    'slug' => 'primii-pasi',
+    'visible' => true,
+]);
+$article = $record?->toArticle();
+$author = $article?->author;
+$fields = $article?->customFields;
+$state = $em->find(SyncState::class, 'wordpress');
+$lastSync = $state?->getSyncedAt();
+```
+
+Spre deosebire de metoda `ArticleRepository::findBySlug()`, interogările ORM generale includ și articolele retrase. Filtrează după `visible` pentru afișare publică. Dacă rulezi importul în același proces cu ORM, folosește `$em->refresh($record)` pentru o entitate deja încărcată. Dacă ai o stocare proprie și mapare automată, dezactivează mapările incluse prin `doctrine.orm.mappings.WordPressToSymfonyBundle.mapping: false`.
 
 ## Sincronizare
 
@@ -55,18 +122,18 @@ php bin/console wordpress:sync --dry-run
 php bin/console wordpress:sync
 ```
 
-Aliasul `app:wordpress:sync` păstrează compatibilitatea cu implementarea inițială. Comanda poate fi rulată periodic prin cron. Directorul fișierului de blocare și cel al bazei de date trebuie să existe și să permită scrierea. Comanda previne execuții simultane folosind o blocare locală. Pentru rulare din PHP poți injecta `WordPressSync` și apela `run(dryRun: true)`. În acest caz aplicația gestionează concurența.
+Aliasul `app:wordpress:sync` păstrează compatibilitatea cu implementarea inițială. Comanda poate fi rulată periodic prin cron. Directorul fișierului de blocare trebuie să existe și să permită scrierea. Comanda previne execuții simultane locale. Pentru rulare din PHP poți injecta `WordPressSync` și apela `run(dryRun: true)`.
 
 - Se citește întreaga colecție de articole publicate, câte 100 pe pagină, în ordinea ID-ului. Sunt excluse articolele protejate cu parolă. Sunt verificate antetele de paginare, ordinea și numărul rezultatelor.
-- SQLite folosește o bază dedicată unei singure colecții. Schema se inițializează la prima deschidere. Importul pregătește datele într-un tabel temporar înainte de a actualiza înregistrările după ID extern. O eroare sau o simulare păstrează datele anterioare.
-- Articolele WordPress absente dintr-un import valid devin invizibile. **O colecție validă, dar goală, retrage toate articolele WordPress din baza configurată.** Pentru alt site sau altă colecție folosește un fișier SQLite separat.
+- Importul pregătește datele înainte de a deschide tranzacția. Pentru volume mari, PHP folosește spațiul temporar local. Rolul PostgreSQL folosit pentru sincronizare are nevoie de dreptul TEMP, de citire și scriere în tabelele bundle-ului. Datele se încarcă în loturi într-un tabel temporar. O eroare sau o simulare anulează tranzacția. Dacă între timp alt proces a salvat o revizie, importul învechit se oprește.
+- Articolele WordPress absente dintr-un import valid devin invizibile. **O colecție validă, dar goală, retrage toate articolele WordPress din baza configurată.** Pentru alt site sau altă colecție folosește o bază sau o schemă PostgreSQL separată.
 - Modelul `Article` conține text, HTML, date UTC, profilul public al autorului, categorii, etichete, taxonomii, câmpuri ACF, metadate native și media, în funcție de ce expune API-ul. Originalul salvat provine din contextul REST `view`.
 - Pentru Advanced Custom Fields activează **Show in REST API** doar pentru grupurile destinate publicării. Se solicită `acf_format=standard`. Folosește formatul de retur Array pentru detaliile imaginilor și galeriilor.
 - Când WordPress indică relația `wp:attachment`, clientul cere în loturi și colecția vecină `media`. Sunt păstrate URL-urile și metadatele. Fișierele binare rămân la sursă.
 
 ## Utilizarea datelor
 
-Injectează `CosminCondur\WordPressToSymfonyBundle\Storage\ArticleRepository` în serviciul aplicației care citește SQLite.
+Injectează `CosminCondur\WordPressToSymfonyBundle\Storage\ArticleRepository` în serviciul aplicației care citește PostgreSQL.
 
 ```php
 $article = $repository->findBySlug('primii-pasi');
@@ -77,13 +144,14 @@ $lastSync = $repository->lastSync();
 
 Rezultatele includ doar articole vizibile. Aplicația este responsabilă pentru autorizare, sanitizarea HTML-ului și escaparea valorilor importate înainte de afișare.
 
-Pentru stocare proprie implementează [StorageInterface](src/Storage/StorageInterface.php) și setează `wordpress_to_symfony.storage` la ID-ul serviciului. Fiecare element primit are ca cheie ID-ul articolului și conține `article` și `original`. Consumă integral iteratorul înainte de publicare, inclusiv în simulare. Respectă tranzacția și întoarce numărul de articole active și retrase. Când folosești stocare proprie, aplicația furnizează și citirea datelor. Bundle-ul nu mai înregistrează serviciile SQLite.
+Pentru stocare proprie implementează [StorageInterface](src/Storage/StorageInterface.php) și setează `wordpress_to_symfony.storage` la ID-ul serviciului. Fiecare element primit are ca cheie ID-ul articolului și conține `article` și `original`. Consumă integral iteratorul înainte de publicare, inclusiv în simulare. Respectă tranzacția și întoarce numărul de articole active și retrase. Când folosești stocare proprie, aplicația furnizează și citirea datelor. În acest caz poți omite migrarea și configurarea PostgreSQL.
 
 ## Teste
 
 ```bash
 composer install
+export WORDPRESS_TEST_DATABASE_URL='postgresql://localhost/wordpress_bundle_test'
 composer test
 ```
 
-Testele folosesc răspunsuri HTTP simulate și SQLite în memorie. Un kernel Symfony separat verifică integrarea cu ambele tipuri de stocare, comanda și aliasul.
+Configurează o bază PostgreSQL de test dedicată, cu dreptul de creare a schemelor. Testele folosesc răspunsuri HTTP simulate și creează scheme izolate, eliminate la final. Verifică migrarea în ambele direcții, sincronizarea, revenirea tranzacțiilor și concurența între două conexiuni. Un kernel Symfony separat verifică DBAL cu și fără ORM, mapările XML, schema migrată, stocarea personalizată, comanda și aliasul.

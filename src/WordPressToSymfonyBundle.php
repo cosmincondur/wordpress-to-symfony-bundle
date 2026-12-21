@@ -6,7 +6,7 @@ namespace CosminCondur\WordPressToSymfonyBundle;
 
 use CosminCondur\WordPressToSymfonyBundle\Command\WordPressSyncCommand;
 use CosminCondur\WordPressToSymfonyBundle\Storage\ArticleRepository;
-use CosminCondur\WordPressToSymfonyBundle\Storage\SQLiteStorage;
+use CosminCondur\WordPressToSymfonyBundle\Storage\PostgreSQLStorage;
 use CosminCondur\WordPressToSymfonyBundle\Storage\StorageInterface;
 use CosminCondur\WordPressToSymfonyBundle\WordPress\ArticleMapper;
 use CosminCondur\WordPressToSymfonyBundle\WordPress\WordPressClient;
@@ -29,7 +29,7 @@ final class WordPressToSymfonyBundle extends AbstractBundle
             ->scalarNode('password')->defaultValue('')->end()
             ->scalarNode('http_client')->defaultValue('http_client')->cannotBeEmpty()->end()
             ->scalarNode('storage')->defaultNull()->end()
-            ->scalarNode('sqlite_path')->defaultValue('%kernel.project_dir%/var/wordpress.sqlite')->cannotBeEmpty()->end()
+            ->scalarNode('connection')->defaultValue('doctrine.dbal.default_connection')->cannotBeEmpty()->end()
             ->scalarNode('lock_path')->defaultValue('%kernel.project_dir%/var/wordpress.lock')->cannotBeEmpty()->end()
         ->end();
     }
@@ -43,13 +43,10 @@ final class WordPressToSymfonyBundle extends AbstractBundle
         $services->set(ArticleMapper::class);
         $storage = $config['storage'];
         if ($storage === null) {
-            $storage = SQLiteStorage::class;
-            $connection = 'wordpress_to_symfony.sqlite';
-            $services->set($connection, \PDO::class)
-                ->factory([SQLiteStorage::class, 'connect'])
-                ->args([$config['sqlite_path']]);
-            $services->set(SQLiteStorage::class)->args([service($connection)]);
-            $services->set(ArticleRepository::class)->args([service($connection)]);
+            $storage = PostgreSQLStorage::class;
+            $connection = service($config['connection']);
+            $services->set(PostgreSQLStorage::class)->args([$connection]);
+            $services->set(ArticleRepository::class)->args([$connection]);
         }
         $services->alias(StorageInterface::class, $storage);
         $services->set(WordPressSync::class)->args([
