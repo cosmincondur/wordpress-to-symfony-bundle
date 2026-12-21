@@ -1,0 +1,32 @@
+{
+    "name": "cosmincondur/wordpress-to-symfony-bundle",
+    "type": "symfony-bundle",
+    "description": "Import published WordPress content, authors, taxonomies, ACF and media metadata into Symfony.",
+    "license": "proprietary",
+    "require": {
+        "php": ">=8.2",
+        "symfony/console": "^7.4",
+        "symfony/framework-bundle": "^7.4",
+        "symfony/http-client": "^7.4"
+    },
+    "require-dev": {
+        "ext-pdo_sqlite": "*"
+    },
+    "suggest": {
+        "ext-pdo_sqlite": "Required for the built-in SQLite storage and article repository."
+    },
+    "autoload": {
+        "psr-4": {
+            "CosminCondur\\WordPressToSymfonyBundle\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": ["@php tests/sync.php", "@php tests/bundle.php"]
+    },
+    "config": {
+        "sort-packages": true,
+        "platform": {
+            "php": "8.2.0"
+        }
+    }
+}
