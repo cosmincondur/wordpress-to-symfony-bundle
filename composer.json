@@ -4,18 +4,18 @@
     "description": "Import published WordPress content, authors, taxonomies, ACF and media metadata into Symfony.",
     "license": "proprietary",
     "require": {
-        "php": ">=8.2",
+        "php": ">=8.4.1",
         "doctrine/dbal": "^4.3",
         "doctrine/migrations": "^3.9",
-        "symfony/console": "^7.4",
-        "symfony/framework-bundle": "^7.4",
-        "symfony/http-client": "^7.4"
+        "symfony/console": "^8.2",
+        "symfony/framework-bundle": "^8.2",
+        "symfony/http-client": "^8.2"
     },
     "require-dev": {
         "ext-pdo_pgsql": "*",
         "ext-simplexml": "*",
-        "doctrine/doctrine-bundle": "^2.13",
-        "doctrine/doctrine-migrations-bundle": "^3.4",
+        "doctrine/doctrine-bundle": "^3.4",
+        "doctrine/doctrine-migrations-bundle": "^4.0",
         "doctrine/orm": "^3.5"
     },
     "suggest": {
@@ -40,7 +40,7 @@
     "config": {
         "sort-packages": true,
         "platform": {
-            "php": "8.2.0"
+            "php": "8.4.1"
         }
     }
 }

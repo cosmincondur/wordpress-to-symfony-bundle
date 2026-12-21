@@ -54,7 +54,7 @@ final class TestKernel extends Kernel
 
     private function configureContainer(ContainerConfigurator $container): void
     {
-        $container->extension('framework', ['http_client' => []]);
+        $container->extension('http_client', []);
         $services = $container->services();
         $services->set('fixture.client', MockHttpClient::class)->public();
         $config = [

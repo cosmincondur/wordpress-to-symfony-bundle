@@ -1,6 +1,6 @@
 # WordPress to Symfony Bundle
 
-Importă o colecție REST WordPress în Symfony 7.4. Stocarea implicită folosește PostgreSQL prin conexiunea Doctrine DBAL a aplicației. Poți furniza și un serviciu de stocare propriu. Bundle-ul nu înregistrează rute, controllere, formulare de autentificare sau un serviciu PDO global.
+Importă o colecție REST WordPress în Symfony 8.2. Stocarea implicită folosește PostgreSQL prin conexiunea Doctrine DBAL a aplicației. Poți furniza și un serviciu de stocare propriu. Bundle-ul nu înregistrează rute, controllere, formulare de autentificare sau un serviciu PDO global.
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 
 ## Instalare locală
 
-Ai nevoie de PHP 8.2+, Composer 2 și Symfony 7.4. Pentru stocarea implicită folosește PostgreSQL, Doctrine DBAL 4 și driverul PHP pdo_pgsql. Integrarea a fost verificată pe PostgreSQL 17. Pune directorul `wordpress-to-symfony-bundle` lângă directorul aplicației. Rulează aceste comenzi din aplicație.
+Ai nevoie de PHP 8.4.1+, Composer 2 și Symfony 8.2. Pentru stocarea implicită folosește PostgreSQL, Doctrine DBAL 4 și driverul PHP pdo_pgsql. Integrarea a fost verificată pe PostgreSQL 17. Pune directorul `wordpress-to-symfony-bundle` lângă directorul aplicației. Rulează aceste comenzi din aplicație.
 
 ```bash
 composer require doctrine/doctrine-bundle doctrine/doctrine-migrations-bundle
@@ -40,8 +40,7 @@ CosminCondur\WordPressToSymfonyBundle\WordPressToSymfonyBundle::class => ['all' 
 Activează Symfony HttpClient și configurează colecția în `config/packages/wordpress_to_symfony.yaml`.
 
 ```yaml
-framework:
-    http_client: ~
+http_client: ~
 
 wordpress_to_symfony:
     endpoint: '%env(WORDPRESS_API_URL)%'
