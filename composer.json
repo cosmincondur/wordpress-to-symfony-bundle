@@ -2,7 +2,7 @@
     "name": "cosmincondur/wordpress-to-symfony-bundle",
     "type": "symfony-bundle",
     "description": "Import published WordPress content, authors, taxonomies, ACF and media metadata into Symfony.",
-    "license": "proprietary",
+    "license": "MIT",
     "require": {
         "php": ">=8.4.1",
         "doctrine/dbal": "^4.3",

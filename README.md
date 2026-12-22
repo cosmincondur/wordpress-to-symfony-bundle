@@ -19,15 +19,32 @@ flowchart LR
     Repo --> App[Aplicația Symfony]
 ```
 
-## Instalare locală
+## Instalare
 
-Ai nevoie de PHP 8.4.1+, Composer 2 și Symfony 8.2. Pentru stocarea implicită folosește PostgreSQL, Doctrine DBAL 4 și driverul PHP pdo_pgsql. Integrarea a fost verificată pe PostgreSQL 17. Pune directorul `wordpress-to-symfony-bundle` lângă directorul aplicației. Rulează aceste comenzi din aplicație.
+Ai nevoie de PHP 8.4.1+, Composer 2 și Symfony 8.2. Pentru stocarea implicită folosește PostgreSQL, Doctrine DBAL 4 și driverul PHP pdo_pgsql. Integrarea a fost verificată pe PostgreSQL 17.
+
+### Din GitHub
+
+Din directorul aplicației Symfony, configurează repository-ul și instalează versiunea de dezvoltare.
+
+```bash
+composer config repositories.wordpress vcs https://github.com/cosmincondur/wordpress-to-symfony-bundle.git
+composer require doctrine/doctrine-bundle doctrine/doctrine-migrations-bundle 'cosmincondur/wordpress-to-symfony-bundle:dev-main'
+```
+
+După publicarea tagului `v0.1.0`, poți înlocui `dev-main` cu `^0.1`. Dacă pachetul este indexat pe Packagist, poți omite comanda `composer config`.
+
+### Dintr-o copie locală
+
+Pune directorul `wordpress-to-symfony-bundle` lângă directorul aplicației. Rulează aceste comenzi din aplicație.
 
 ```bash
 composer require doctrine/doctrine-bundle doctrine/doctrine-migrations-bundle
 composer config repositories.wordpress path ../wordpress-to-symfony-bundle
 composer require 'cosmincondur/wordpress-to-symfony-bundle:@dev'
 ```
+
+### Configurare
 
 Verifică înregistrarea bundle-urilor în `config/bundles.php`.
 
@@ -154,3 +171,7 @@ composer test
 ```
 
 Configurează o bază PostgreSQL de test dedicată, cu dreptul de creare a schemelor. Testele folosesc răspunsuri HTTP simulate și creează scheme izolate, eliminate la final. Verifică migrarea în ambele direcții, sincronizarea, revenirea tranzacțiilor și concurența între două conexiuni. Un kernel Symfony separat verifică DBAL cu și fără ORM, mapările XML, schema migrată, stocarea personalizată, comanda și aliasul.
+
+## Licență
+
+Bundle-ul este distribuit sub [licența MIT](LICENSE).
