@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use CosminCondur\WordPressToSymfonyBundle\Migrations\Version20261221070000;
+use CosminCondur\WordPressToSymfonyBundle\Migrations\Version20261223090000;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Tools\DsnParser;
@@ -20,14 +21,14 @@ function testConnection(): Connection
     return DriverManager::getConnection($params);
 }
 
-function migrate(Connection $db, bool $up): void
+function migrate(Connection $db, bool $up, string $version = Version20261223090000::class): void
 {
     $factory = DependencyFactory::fromConnection(
-        new ConfigurationArray(['migrations' => [Version20261221070000::class]]),
+        new ConfigurationArray(['migrations' => [Version20261221070000::class, Version20261223090000::class]]),
         new ExistingConnection($db)
     );
     $factory->getMetadataStorage()->ensureInitialized();
-    $target = new Version($up ? Version20261221070000::class : '0');
+    $target = new Version($up ? $version : '0');
     $plan = $factory->getMigrationPlanCalculator()->getPlanUntilVersion($target);
     $factory->getMigrator()->migrate($plan, new MigratorConfiguration());
 }

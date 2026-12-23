@@ -12,6 +12,9 @@ class SyncedArticle
     private string $source;
     private int $externalId;
     private string $slug;
+    private int $parentId;
+    private ?string $author;
+    private \DateTimeImmutable $publishedAt;
     private string $title;
     private \DateTimeImmutable $updatedAt;
     private array $document;
@@ -40,6 +43,21 @@ class SyncedArticle
         return $this->title;
     }
 
+    public function getParentId(): int
+    {
+        return $this->parentId;
+    }
+
+    public function getAuthor(): ?string
+    {
+        return $this->author;
+    }
+
+    public function getPublishedAt(): \DateTimeImmutable
+    {
+        return $this->publishedAt;
+    }
+
     public function getUpdatedAt(): \DateTimeImmutable
     {
         return $this->updatedAt;
@@ -52,10 +70,10 @@ class SyncedArticle
 
     public function toArticle(): Article
     {
-        return new Article(...$this->document);
+        return new Article(...($this->document + ['parentId' => $this->parentId]));
     }
 
-    /** Original REST payload in view context. */
+    /** REST view payload after ACF reference filtering. */
     public function getOriginal(): array
     {
         return $this->original;

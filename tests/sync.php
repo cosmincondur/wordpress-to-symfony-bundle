@@ -8,7 +8,6 @@ use CosminCondur\WordPressToSymfonyBundle\WordPress\ArticleMapper;
 use CosminCondur\WordPressToSymfonyBundle\WordPress\WordPressClient;
 use CosminCondur\WordPressToSymfonyBundle\WordPress\WordPressSync;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
@@ -32,11 +31,11 @@ function page(array $posts, ?int $total = null): MockResponse
     ]]);
 }
 
-function syncPosts(Connection $db, array $pages, bool $dry = false): array
+function syncPosts(Connection $db, array $pages, bool $dry = false, bool $allowEmpty = false, int $limit = 50): array
 {
     $http = new MockHttpClient($pages);
     $client = new WordPressClient($http, 'https://cms.example.org/wp-json/wp/v2/posts');
-    return (new WordPressSync($client, new ArticleMapper(), new PostgreSQLStorage($db)))->run($dry);
+    return (new WordPressSync($client, new ArticleMapper(), new PostgreSQLStorage($db)))->run($dry, $allowEmpty, $limit);
 }
 
 $db = testConnection();
@@ -55,7 +54,7 @@ syncPosts($db, [page([$last])], true);
 check($articles->search('', 1)['total'] === 101, 'Simulare fără efecte');
 foreach ([
     'Eroare după prima pagină' => [page($batch, 101), new MockResponse('', ['http_code' => 503])],
-    'Total modificat' => [page($batch, 101), page([$last], 102)],
+    'Total modificat repetat' => [page($batch, 101), page([$last], 102), page($batch, 101), page([$last], 102)],
     'Răspuns incomplet' => [page([$last], 2)],
     'Lipsă headere' => [new MockResponse('[]')],
     'ID duplicat' => [page([$last, $last])],
@@ -69,24 +68,33 @@ foreach ([
     }
     check($failed && $articles->search('', 1)['total'] === 101, $label.' păstrează importul anterior');
 }
+$retry = page($batch, 101);
+syncPosts($db, [page($batch, 101), page([$last], 102), $retry, page([$last], 101)]);
+check(str_contains($retry->getRequestUrl(), 'page=1') && $articles->search('', 1)['total'] === 101, 'Reluare integrală după schimbarea totalului');
 $last['slug'] = 'renamed';
 $protected = post(1);
 $protected['content']['protected'] = true;
-$result = syncPosts($db, [page([$protected, $last])]);
+$state = $db->fetchAssociative('SELECT * FROM wordpress_sync_state');
+foreach ([[], [$protected], [$last]] as $posts) {
+    try {
+        syncPosts($db, [page($posts)], allowEmpty: $posts === [$last]);
+        throw new LogicException('Expected import protection.');
+    } catch (RuntimeException $error) {
+        check(str_contains($error->getMessage(), $posts === [$last] ? '--max-hidden-percent' : '--allow-empty')
+            && $state === $db->fetchAssociative('SELECT * FROM wordpress_sync_state')
+            && $articles->search('', 1)['total'] === 101, 'Oprire fără schimbări la retrageri masive sau colecție goală');
+    }
+}
+$result = syncPosts($db, [page([$protected, $last])], limit: 100);
 check($result === ['active' => 1, 'hidden' => 100] && !$articles->findBySlug('tutorial-1')
     && !$articles->findBySlug('tutorial-101') && $articles->findBySlug('renamed'), 'Schimbare slug, retragere și protecție cu parolă');
 syncPosts($db, [page([$last])]);
 check((int) $db->fetchOne('SELECT COUNT(*) FROM wordpress_sync_articles') === 101, 'Reimport fără duplicate');
 $db->executeStatement("UPDATE wordpress_sync_articles SET source='local' WHERE slug='renamed'");
-try {
-    syncPosts($db, [page([$last])]);
-    throw new RuntimeException('Conflictul de slug trebuia respins');
-} catch (UniqueConstraintViolationException) {
-    check($articles->findBySlug('renamed') !== null, 'Conflictul cu un slug local nu suprascrie înregistrarea');
-}
-syncPosts($db, [page([post(3)])]);
-syncPosts($db, [page([])]);
-check($articles->search('', 1)['total'] === 1 && $articles->findBySlug('renamed'), 'Colecția goală retrage doar articolele WordPress');
+syncPosts($db, [page([$last])]);
+check($articles->findBySlug('renamed') && $articles->findBySlug('renamed', 'local'), 'Surse independente cu același slug și ID');
+syncPosts($db, [page([])], allowEmpty: true);
+check($articles->search('', 1)['total'] === 0 && $articles->findBySlug('renamed', 'local'), 'Colecția goală autorizată retrage doar articolele sursei');
 
 $rich = post(8);
 $rich['author'] = 42;
@@ -162,9 +170,9 @@ check($before === $db->fetchAssociative('SELECT * FROM wordpress_sync_state') &&
 
 $first = post(11, 'Primul articol');
 $second = post(12, 'Al doilea articol');
-syncPosts($db, [page([$first, $second])]);
+syncPosts($db, [page([$first, $second])], limit: 100);
 [$first['slug'], $second['slug']] = [$second['slug'], $first['slug']];
-syncPosts($db, [page([$first, $second])]);
+syncPosts($db, [page([$first, $second])], limit: 100);
 check($articles->findBySlug('tutorial-11')->title === 'Al doilea articol'
     && $articles->findBySlug('tutorial-12')->title === 'Primul articol', 'Schimb reciproc de slug-uri');
 check($articles->search('%', 1)['total'] === 0 && $articles->search('PRIMUL', 1)['items'][0]['category'] === 'Symfony', 'Căutare literală și categorie din JSONB');
@@ -173,7 +181,7 @@ $concurrent = testConnection();
 $schema = $db->fetchOne('SELECT current_schema()');
 $concurrent->executeStatement('SET search_path TO '.$concurrent->quoteIdentifier($schema));
 $stale = (static function () use ($concurrent): Generator {
-    syncPosts($concurrent, [page([post(13)])]);
+    syncPosts($concurrent, [page([post(13)])], limit: 100);
     yield from [];
 })();
 try {
@@ -185,10 +193,52 @@ try {
 
 $large = post(21);
 $large['content']['rendered'] = str_repeat('text', 300000);
-syncPosts($db, [page([$large, post(22)])]);
+syncPosts($db, [page([$large, post(22)])], limit: 100);
 check($articles->findBySlug('tutorial-21')->html === $large['content']['rendered']
     && $articles->findBySlug('tutorial-22') !== null, 'Import de peste 2 MiB în mai multe loturi');
 
+$a = post(21);
+$b = post(22);
+$a['parent'] = 1;
+$b['parent'] = 2;
+$b['slug'] = $a['slug'];
+$b['date_gmt'] = '2015-03-10T09:00:00';
+$b['modified_gmt'] = '2026-11-10T09:00:00';
+$a['acf'] = [
+    'group' => [['related' => [['ID' => 80, 'post_status' => 'draft', 'post_content' => 'PRIVATE_DRAFT']]]],
+    'article' => ['ID' => 91, 'post_password' => 'PRIVATE_PASSWORD'],
+    'user' => ['ID' => 32, 'user_email' => 'PRIVATE_EMAIL'],
+];
+$a['_embedded']['author'][0]['acf'] = ['relation' => $a['acf']['user']];
+syncPosts($db, [page([$a, $b])]);
+$stored = $db->fetchAssociative("SELECT original, document FROM wordpress_sync_articles WHERE source = 'wordpress' AND external_id = 21");
+check(!str_contains(implode('', $stored), 'PRIVATE_')
+    && json_decode($stored['original'], true)['acf']['user'] === 32
+    && $articles->findBySlug('tutorial-21', parentId: 1)->customFields == [
+        'group' => [['related' => [80]]], 'article' => 91, 'user' => 32,
+    ], 'Obiectele ACF devin ID-uri în ambele coloane, inclusiv în relații imbricate');
+try {
+    $articles->findBySlug('tutorial-21');
+    throw new LogicException('Expected ambiguous slug.');
+} catch (UnexpectedValueException) {
+    check($articles->findBySlug('tutorial-21', parentId: 2)->parentId === 2
+        && $articles->search('', 1)['items'][0]['external_id'] === 21, 'Părinți diferiți și ordonare după publicare');
+}
+try {
+    syncPosts($db, [page([$a, ['parent' => 1] + $b])]);
+    throw new LogicException('Expected conflicting paths to fail.');
+} catch (RuntimeException $error) {
+    check(str_contains($error->getMessage(), '#21') && str_contains($error->getMessage(), '#22')
+        && $articles->findBySlug('tutorial-21', parentId: 2), 'Conflictul sub același părinte identifică ambele articole');
+}
+syncPosts($db, [page([$a])]);
+
+// Exercise the migration on a populated database from the previous release.
+migrate($db, true, CosminCondur\WordPressToSymfonyBundle\Migrations\Version20261221070000::class);
+$db->executeStatement("UPDATE wordpress_sync_articles SET document = document - 'parentId'");
+migrate($db, true);
+check($articles->findBySlug('tutorial-21', parentId: 1)?->parentId === 1
+    && $articles->search('example author', 1)['total'] === 1, 'Actualizarea bazei populate păstrează părintele și autorul');
 migrate($db, false);
 check($db->fetchOne("SELECT to_regclass('wordpress_sync_articles')") === null
     && $db->fetchOne("SELECT to_regclass('wordpress_sync_state')") === null, 'Revenire prin Doctrine Migrations');

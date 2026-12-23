@@ -15,6 +15,13 @@ final class ArticleMapper
                 throw new \UnexpectedValueException("Câmp WordPress invalid: $key.");
             }
         }
+        // Editor-less post types omit content entirely.
+        if (!array_key_exists('content', $post)) {
+            $post['content'] = ['rendered' => ''];
+            if (!array_key_exists('title', $post) && is_array($post['acf'] ?? null)) {
+                $post['title'] = ['rendered' => $post['slug']];
+            }
+        }
         foreach (['title', 'content'] as $key) {
             if (!is_string($post[$key]['rendered'] ?? null)) {
                 throw new \UnexpectedValueException("Câmp WordPress invalid: $key.rendered.");
@@ -54,6 +61,7 @@ final class ArticleMapper
             customFields: $fields,
             meta: is_array($post['meta'] ?? null) ? $post['meta'] : [],
             media: $media,
+            parentId: $post['parent'] ?? 0,
         );
     }
 
@@ -129,6 +137,12 @@ final class ArticleMapper
 
     private function url(?string $url): ?string
     {
+        if ($url === null || preg_match('/[\x00-\x1f\x7f]/', $url)) {
+            return null;
+        }
+        // Encode UTF-8 bytes and spaces without double-encoding existing %XX sequences.
+        $url = preg_replace_callback('/[\x80-\xff ]+/', static fn (array $match) => rawurlencode($match[0]), $url);
+
         return $url && filter_var($url, FILTER_VALIDATE_URL) && in_array(parse_url($url, PHP_URL_SCHEME), ['http', 'https'], true)
             ? $url : null;
     }

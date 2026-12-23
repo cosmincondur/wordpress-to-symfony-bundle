@@ -5,6 +5,7 @@ declare(strict_types=1);
 use CosminCondur\WordPressToSymfonyBundle\Entity\SyncedArticle;
 use CosminCondur\WordPressToSymfonyBundle\Entity\SyncState;
 use CosminCondur\WordPressToSymfonyBundle\Storage\ArticleRepository;
+use CosminCondur\WordPressToSymfonyBundle\Storage\ImportPolicy;
 use CosminCondur\WordPressToSymfonyBundle\Storage\StorageInterface;
 use CosminCondur\WordPressToSymfonyBundle\WordPressToSymfonyBundle;
 use Doctrine\Bundle\DoctrineBundle\DoctrineBundle;
@@ -27,10 +28,11 @@ final class MemoryStorage implements StorageInterface
 {
     public array $snapshot = [];
 
-    public function replace(iterable $articles, bool $dryRun): array
+    public function replace(iterable $articles, bool $dryRun, ImportPolicy $policy = new ImportPolicy()): array
     {
         $items = iterator_to_array($articles);
         if (!$dryRun) {
+            $policy->check(count($items), count(array_diff_key($this->snapshot, $items)), count($this->snapshot));
             $this->snapshot = $items;
         }
 
@@ -54,12 +56,16 @@ final class TestKernel extends Kernel
 
     private function configureContainer(ContainerConfigurator $container): void
     {
-        $container->extension('http_client', []);
+        $container->extension('framework', []);
         $services = $container->services();
         $services->set('fixture.client', MockHttpClient::class)->public();
+        if ($this->environment === 'postgresql') {
+            $services->alias('http_client', 'fixture.client');
+        }
         $config = [
             'endpoint' => 'https://cms.example.org/wp-json/wp/v2/tutorials',
-            'http_client' => 'fixture.client',
+            'http_client' => $this->environment === 'postgresql' ? 'http_client' : 'fixture.client',
+            'collections' => ['pages' => ['endpoint' => 'https://cms.example.org/wp-json/wp/v2/pages']],
             'lock_path' => '%kernel.cache_dir%/sync.lock',
         ];
         if ($this->environment === 'custom') {
@@ -137,6 +143,45 @@ foreach (['postgresql', 'orm', 'custom'] as $mode) {
         echo "OK  Doctrine XML schema matches PostgreSQL migration\n";
     }
     if ($mode !== 'custom') {
+        $requests = 0;
+        $client->setResponseFactory(static function (string $method, string $url) use (&$requests, $mode): MockResponse {
+            if ($mode === 'postgresql' && ++$requests === 1) {
+                return new MockResponse('', ['http_code' => 503]);
+            }
+            if (!str_starts_with($url, 'https://cms.example.org/wp-json/wp/v2/pages?')) {
+                throw new RuntimeException('Unexpected collection.');
+            }
+
+            return new MockResponse(json_encode([post(10, 'Page')], JSON_THROW_ON_ERROR), [
+                'response_headers' => ['X-WP-Total: 1', 'X-WP-TotalPages: 1'],
+            ]);
+        });
+        $repo = $services->get('fixture.repository');
+        $tester = new CommandTester($command);
+        $tester->execute(['--source' => 'pages']);
+        if ($repo->findBySlug('tutorial-10', 'pages')?->title !== 'Page'
+            || $repo->findBySlug('tutorial-10')?->title !== 'Primii pași' || !$repo->lastSync('pages')) {
+            throw new RuntimeException('Sources must be independent.');
+        }
+        $client->setResponseFactory(new MockResponse('[]', [
+            'response_headers' => ['X-WP-Total: 0', 'X-WP-TotalPages: 0'],
+        ]));
+        $tester->execute(['--source' => 'pages', '--allow-empty' => true]);
+        if ($repo->search('', 1, 'pages')['total'] !== 0 || !$repo->findBySlug('tutorial-10')) {
+            throw new RuntimeException('Unexpected removal in a different collection.');
+        }
+        echo "OK  Independent collections via CLI\n";
+        $purge = new CommandTester($app->find('wordpress:purge-hidden'));
+        foreach ([false, true] as $execute) {
+            $purge->execute(['source' => 'pages', '--execute' => $execute]);
+            $left = $services->get('doctrine.dbal.default_connection')->fetchOne(
+                "SELECT COUNT(*) FROM wordpress_sync_articles WHERE source = 'pages'"
+            );
+            if ((int) $left !== ($execute ? 0 : 1) || !$repo->findBySlug('tutorial-10')) {
+                throw new RuntimeException('Unexpected result after purging hidden posts.');
+            }
+        }
+        echo "OK  Purge requires --execute and respects source\n";
         $cleanup();
     }
     $kernel->shutdown();

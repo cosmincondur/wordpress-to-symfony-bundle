@@ -1,0 +1,43 @@
+name: Tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        symfony: ['7.4', '8.1', '8.2']
+        postgres: ['16', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: wordpress_bundle_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, mbstring, simplexml, dom, xml, xmlwriter
+          coverage: none
+      - run: composer validate --strict
+      - name: Install Symfony components
+        env:
+          VERSION: ${{ matrix.symfony }}.*
+        run: |
+          composer require --no-update "symfony/console:$VERSION" "symfony/framework-bundle:$VERSION" \
+            "symfony/http-client:$VERSION" "symfony/http-kernel:$VERSION" "symfony/config:$VERSION" \
+            "symfony/dependency-injection:$VERSION" "symfony/doctrine-bridge:$VERSION"
+          composer update --prefer-dist --no-interaction
+      - run: composer test
+        env:
+          WORDPRESS_TEST_DATABASE_URL: postgresql://postgres:test@127.0.0.1:5432/wordpress_bundle_test

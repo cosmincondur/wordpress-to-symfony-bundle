@@ -50,12 +50,12 @@ final readonly class WordPressClient
             $parents = [];
             foreach ($posts as $post) {
                 if (($post['status'] ?? null) !== 'publish') {
-                    throw new \RuntimeException('Colecția WordPress conține un articol nepublicat.');
+                    throw new \RuntimeException("Articolul WordPress #{$post['id']} nu este publicat.");
                 }
-                if (($post['content']['protected'] ?? false) !== false) {
+                if ($this->isProtected($post)) {
                     continue;
                 }
-                $public[$post['id']] = $post;
+                $public[$post['id']] = AcfReferences::sanitize($post);
                 if (isset($post['_links']['wp:attachment'])) {
                     $parents[] = $post['id'];
                 }
@@ -64,7 +64,9 @@ final readonly class WordPressClient
             $attachments = [];
             if ($parents) {
                 // Never send credentials to an href supplied by editorial content.
-                $mediaUrl = dirname(rtrim($this->endpoint, '/')).'/media';
+                $mediaUrl = str_contains($this->endpoint, '/wp-json/')
+                    ? explode('/wp-json/', $this->endpoint, 2)[0].'/wp-json/wp/v2/media'
+                    : dirname(rtrim($this->endpoint, '/')).'/media';
                 foreach ($this->pages($mediaUrl, ['parent' => implode(',', $parents)], $options) as $files) {
                     foreach ($files as $file) {
                         if (isset($public[$file['post'] ?? 0])) {
@@ -77,6 +79,23 @@ final readonly class WordPressClient
                 yield $id => ['post' => $post, 'attachments' => $attachments[$id] ?? []];
             }
         }
+    }
+
+    private function isProtected(array $post): bool
+    {
+        $signals = [
+            $post['content']['protected'] ?? null,
+            $post['excerpt']['protected'] ?? null,
+            $post['wordpress_sync_protected'] ?? null,
+        ];
+        if (in_array(true, $signals, true) || ($post['password'] ?? '') !== '') {
+            return true;
+        }
+        if (!in_array(false, $signals, true)) {
+            throw new \RuntimeException("Articolul WordPress #{$post['id']}: protecție necunoscută. Expune wordpress_sync_protected ca boolean în REST.");
+        }
+
+        return false;
     }
 
     /** @return \Generator<int, list<array>> */
@@ -98,8 +117,11 @@ final readonly class WordPressClient
             $count = filter_var($headers['x-wp-total'][0] ?? null, FILTER_VALIDATE_INT);
             $pages = filter_var($headers['x-wp-totalpages'][0] ?? null, FILTER_VALIDATE_INT);
             $total ??= $count;
-            if ($count === false || $count < 0 || $total !== $count || $pages !== (int) ceil($count / self::PAGE_SIZE)) {
-                throw new \RuntimeException('Totalurile WordPress lipsesc sau s-au schimbat. Reîncearcă sincronizarea.');
+            if ($count === false || $count < 0 || $pages !== (int) ceil($count / self::PAGE_SIZE)) {
+                throw new \RuntimeException("Totaluri WordPress invalide la pagina $page.");
+            }
+            if ($total !== $count) {
+                throw new CollectionChanged("Totalul WordPress s-a schimbat la pagina $page. Reîncearcă sincronizarea.");
             }
 
             $body = $response->getContent();

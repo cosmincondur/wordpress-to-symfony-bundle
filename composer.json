@@ -7,16 +7,17 @@
         "php": ">=8.4.1",
         "doctrine/dbal": "^4.3",
         "doctrine/migrations": "^3.9",
-        "symfony/console": "^8.2",
-        "symfony/framework-bundle": "^8.2",
-        "symfony/http-client": "^8.2"
+        "symfony/console": "^7.4 || ^8.1",
+        "symfony/framework-bundle": "^7.4 || ^8.1",
+        "symfony/http-client": "^7.4 || ^8.1"
     },
     "require-dev": {
         "ext-pdo_pgsql": "*",
         "ext-simplexml": "*",
         "doctrine/doctrine-bundle": "^3.4",
         "doctrine/doctrine-migrations-bundle": "^4.0",
-        "doctrine/orm": "^3.5"
+        "doctrine/orm": "^3.5",
+        "phpunit/phpunit": "^12.5"
     },
     "suggest": {
         "ext-pdo_pgsql": "PostgreSQL PDO driver for the default storage.",
@@ -33,6 +34,7 @@
     },
     "scripts": {
         "test": [
+            "@php vendor/bin/phpunit --no-configuration --cache-directory .phpunit.cache tests",
             "@php tests/sync.php",
             "@php tests/bundle.php"
         ]

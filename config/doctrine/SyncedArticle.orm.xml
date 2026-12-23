@@ -3,12 +3,12 @@
     <entity name="CosminCondur\WordPressToSymfonyBundle\Entity\SyncedArticle"
             table="wordpress_sync_articles" read-only="true">
         <indexes>
-            <index name="wordpress_sync_latest" columns="updated_at,external_id,source">
+            <index name="wordpress_sync_latest" columns="source,published_at,external_id">
                 <options><option name="where">visible</option></options>
             </index>
         </indexes>
         <unique-constraints>
-            <unique-constraint name="wordpress_sync_active_slug" columns="slug">
+            <unique-constraint name="wordpress_sync_active_slug" columns="source,slug,parent_id">
                 <options><option name="where">visible</option></options>
             </unique-constraint>
         </unique-constraints>
@@ -16,6 +16,9 @@
         <id name="externalId" column="external_id" type="bigint"/>
         <field name="slug" type="text"/>
         <field name="title" type="text"/>
+        <field name="parentId" column="parent_id" type="bigint"/>
+        <field name="publishedAt" column="published_at" type="datetimetz_immutable"/>
+        <field name="author" type="text" nullable="true"/>
         <field name="updatedAt" column="updated_at" type="datetimetz_immutable"/>
         <field name="document" type="jsonb"/>
         <field name="original" type="jsonb"/>

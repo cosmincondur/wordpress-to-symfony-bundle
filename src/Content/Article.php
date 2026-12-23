@@ -34,5 +34,6 @@ final readonly class Article
         public array $customFields = [],
         public array $meta = [],
         public array $media = [],
+        public int $parentId = 0,
     ) {}
 }

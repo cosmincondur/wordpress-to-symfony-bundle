@@ -23,6 +23,9 @@ final class WordPressSyncCommand extends Command
 
     protected function configure(): void
     {
+        $this->addOption('source', null, InputOption::VALUE_REQUIRED, 'Colecția configurată.', 'wordpress');
+        $this->addOption('allow-empty', null, InputOption::VALUE_NONE, 'Permite o colecție fără articole publice.');
+        $this->addOption('max-hidden-percent', null, InputOption::VALUE_REQUIRED, 'Procentul maxim de retrageri pentru o colecție negoală.', '50');
         $this->addOption('dry-run', null, InputOption::VALUE_NONE, 'Verifică importul fără modificări permanente.');
     }
 
@@ -34,9 +37,14 @@ final class WordPressSyncCommand extends Command
         }
         try {
             $dryRun = $input->getOption('dry-run');
-            $result = $this->sync->run($dryRun);
-            $output->writeln(sprintf('%s · %d articole active · %d retrase',
-                $dryRun ? 'Simulare' : 'Sincronizare completă', $result['active'], $result['hidden']));
+            $limit = filter_var($input->getOption('max-hidden-percent'), FILTER_VALIDATE_INT);
+            if ($limit === false) {
+                throw new \InvalidArgumentException('--max-hidden-percent necesită un număr întreg între 0 și 100.');
+            }
+            $source = $input->getOption('source');
+            $result = $this->sync->run($dryRun, $input->getOption('allow-empty'), $limit, $source);
+            $output->writeln(sprintf('%s · %s · active %d · retrase %d',
+                $dryRun ? 'Simulare' : 'Sincronizare completă', $source, $result['active'], $result['hidden']));
             return Command::SUCCESS;
         } finally {
             fclose($file);
